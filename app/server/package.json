@@ -35,5 +35,9 @@
     "@types/jest": "^30.0.0",
     "jest": "^30.2.0",
     "socket.io-client": "^4.8.3"
+  },
+  "overrides": {
+    "glob": "^15.0.5",
+    "minimatch": "^11.0.13"
   }
 }
