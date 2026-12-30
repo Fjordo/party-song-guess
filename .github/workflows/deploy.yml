@@ -1,0 +1,81 @@
+name: Deploy to Fly.io
+
+on:
+  push:
+    branches: [main]
+    tags: ['**']
+
+permissions:
+  contents: read
+
+jobs:
+  verify-release:
+    if: ${{ !github.event.deleted && (github.ref_type == 'branch' || github.event.created) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      deploy: ${{ steps.merge.outputs.deploy || steps.tag.outputs.deploy }}
+    steps:
+      # Use the push caused by the merge so production secrets also work for PRs from forks.
+      - name: Check for a PR merged into main
+        id: merge
+        if: github.ref_type == 'branch'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          merged=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+            | jq --arg sha "$GITHUB_SHA" 'any(.[][]; .base.ref == "main" and .merged_at != null and .merge_commit_sha == $sha)')
+          echo "deploy=$merged" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the tag
+        if: github.ref_type == 'tag'
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check that the tagged commit is on main
+        id: tag
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          if git merge-base --is-ancestor HEAD origin/main; then
+            echo 'deploy=true' >> "$GITHUB_OUTPUT"
+          else
+            status=$?
+            if [ "$status" -ne 1 ]; then
+              exit "$status"
+            fi
+            echo 'Skipping release because its commit is outside main.'
+          fi
+
+  deploy:
+    needs: verify-release
+    if: needs.verify-release.outputs.deploy == 'true'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: fly-production
+      queue: max
+    steps:
+      - name: Check out the release commit
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Fly CLI
+        uses: superfly/flyctl-actions/setup-flyctl@bbcd1a56a152a17ba6a0f72011ea586b7364cbaa
+
+      - name: Deploy server
+        working-directory: app/server
+        run: flyctl deploy --remote-only
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_SERVER_API_TOKEN }}
+
+      - name: Deploy client
+        working-directory: app/client
+        run: flyctl deploy --remote-only
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_CLIENT_API_TOKEN }}
